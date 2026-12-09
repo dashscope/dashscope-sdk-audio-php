@@ -1,0 +1,10 @@
+vendor/
+composer.lock
+tmp/
+reglog/
+*.pcm
+*.wav
+*.mp3
+dist/
+tools/__pycache__/
+.DS_Store

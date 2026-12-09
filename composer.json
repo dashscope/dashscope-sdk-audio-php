@@ -1,0 +1,36 @@
+{
+    "name": "dashscope/dashscope-sdk-audio-php",
+    "description": "Alibaba Cloud Model Studio (DashScope) speech SDK for PHP: real-time ASR, streaming TTS, Sambert synthesis, file transcription, real-time voice conversation, full-duplex Live sessions and real-time translation; zero third-party dependencies.",
+    "type": "library",
+    "license": "Apache-2.0",
+    "homepage": "https://github.com/dashscope/dashscope-sdk-audio-php",
+    "authors": [
+        {
+            "name": "Bailian Voice Team",
+            "homepage": "https://github.com/dashscope"
+        }
+    ],
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/dashscope/dashscope-sdk-audio-php.git"
+    },
+    "support": {
+        "issues": "https://github.com/dashscope/dashscope-sdk-audio-php/issues",
+        "source": "https://github.com/dashscope/dashscope-sdk-audio-php"
+    },
+    "keywords": ["dashscope", "bailian", "asr", "tts", "speech", "realtime"],
+    "require": {
+        "php": ">=8.1",
+        "ext-json": "*",
+        "ext-openssl": "*"
+    },
+    "autoload": {
+        "classmap": ["src/"]
+    },
+    "scripts": {
+        "test": "php tests/run.php"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

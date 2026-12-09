@@ -1,0 +1,13 @@
+DashScope SDK for PHP
+Copyright 2026 Alibaba Cloud Computing Ltd.
+
+This product includes software developed at
+Alibaba Cloud Bailian (Model Studio) Voice Team.
+
+Third-Party Software
+--------------------
+
+This SDK ships no third-party runtime dependencies. It is implemented
+purely on the PHP language core and its standard extensions (sockets,
+openssl, json), which are distributed with PHP itself under the PHP
+license.

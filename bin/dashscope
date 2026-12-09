@@ -1,0 +1,601 @@
+#!/usr/bin/env php
+<?php
+// Copyright (c) Alibaba, Inc. and its affiliates.
+/**
+ * 百炼(DashScope) C# SDK 的 PHP 对等示例 CLI —— 8 项能力 + models 清单。
+ * API Key：--apikey sk-xxx 或环境变量 DASHSCOPE_API_KEY。
+ *
+ * 用法: php bin/dashscope <command> [选项]     （php bin/dashscope --help）
+ */
+
+require __DIR__ . '/../autoload.php';
+
+use DashScope\Qwen\QwenLiveConversation;
+use DashScope\Qwen\QwenLiveConversationOptions;
+use DashScope\Qwen\QwenLiveTranslateOptions;
+use DashScope\Qwen\QwenLiveTranslator;
+use DashScope\Qwen\QwenRealtimeConversation;
+use DashScope\Qwen\QwenRealtimeConversationOptions;
+use DashScope\Speech\CosyVoiceSpeechSynthesizer;
+use DashScope\Speech\CosyVoiceSynthesizerOptions;
+use DashScope\Speech\FunAsrSpeechTranscriber;
+use DashScope\Speech\FunAsrTranscriberOptions;
+use DashScope\Speech\SambertSpeechSynthesizer;
+use DashScope\Speech\SambertSynthesizerOptions;
+use DashScope\Support\DashScopeException;
+use DashScope\Support\ModelRouting;
+use DashScope\Transcription\FileTranscriberOptions;
+use DashScope\Transcription\FileTranscriptionRequest;
+use DashScope\Transcription\FlashFileTranscriberOptions;
+use DashScope\Transcription\FlashTranscriptionRequest;
+use DashScope\Transcription\FunAsrFileTranscriber;
+use DashScope\Transcription\FunAsrFlashFileTranscriber;
+use DashScope\Support\Info;
+
+/** 真机验证清单（与 C# 交付 demo 同一批事实；★ = 该命令 --model 默认值）。 */
+const VERIFIED = [
+    ['asr', 'qwen-audio-3.1-asr-flash-streaming', true, '默认。持续下发中间结果'],
+    ['asr', 'qwen-audio-3.1-asr-flash-message', true, '默认只出定稿；intermediateResultEnabled = true 才有中间结果'],
+    ['asr', 'qwen-audio-3.0-asr-flash-streaming', true, '上一代，行为同 3.1 streaming'],
+    ['asr', 'fun-asr-realtime', true, 'Fun-ASR 线实时模型'],
+    ['asr', 'fun-asr-flash-8k-realtime', true, '8kHz 电话音频：sampleRate = 8000'],
+    ['asr', 'paraformer-realtime-v2', true, '老一代；会把「百炼」写成「百练」'],
+    ['asr', 'paraformer-realtime-8k-v2', true, '8kHz：sampleRate = 8000'],
+    ['asr', 'fun-asr-realtime-2026-02-28', true, 'fun-asr-realtime 的快照版'],
+    ['asr', 'fun-asr-flash-8k-realtime-2026-01-28', true, '8kHz 快照版'],
+    ['asr', 'qwen-audio-3.0-asr-flash-message', false, '服务端无此名；-message 只有 3.1 有'],
+    ['tts', 'qwen-audio-3.1-tts-flash', true, '默认。音色必须带 _v3.1；按 token 计费（回执见 usageText）'],
+    ['tts', 'qwen-audio-3.1-tts-plus', true, '音色 longanlingxin_v3.1；按 token 计费'],
+    ['tts', 'qwen-audio-3.0-tts-flash', true, '音色不带后缀（longanfengyue）；按 token 计费'],
+    ['tts', 'qwen-audio-3.0-tts-plus', true, '音色 longanlingxin；按 token 计费'],
+    ['tts', 'cosyvoice-v3-flash', true, '音色 longanyang 或 longanhuan_v3'],
+    ['tts', 'cosyvoice-v3-plus', true, '音色 longanyang'],
+    ['tts', 'cosyvoice-v2', true, '音色 longxiaochun_v2'],
+    ['tts', 'qwen-audio-3.1-tts-next', true, 'Audiogen：text_prompt 经 extraParametersJson 传入，慢，stopTimeout 要放大'],
+    ['tts', 'cosyvoice-v3.5-flash', false, '只吃复刻/设计音色 id，系统音色一律 [418]'],
+    ['tts', 'cosyvoice-v3.5-plus', false, '同上'],
+    ['tts', 'qwen3-tts-flash', false, 'ModelNotFound：不走这套 task 合成协议'],
+    ['tts', 'qwen3-tts-flash-realtime', false, 'Invalid message：报文形态不同'],
+    ['sambert', 'sambert-zhichu-v1', true, '默认。48kHz 舌尖男声，sampleRate = 48000 为原生；按字符计费'],
+    ['sambert', 'sambert-zhinan-v1', true, '48kHz 广告男声'],
+    ['sambert', 'sambert-zhijia-v1', true, '48kHz 标准女声'],
+    ['sambert', 'sambert-zhihao-v1', true, '16kHz 咨询男声'],
+    ['sambert', 'sambert-zhishu-v1', true, '16kHz 资讯男声'],
+    ['sambert', 'sambert-zhimiao-emo-v1', true, '16kHz 多情感女声'],
+    ['sambert', 'sambert-beth-v1', true, '美式英文 咨询女声：待合成文本请用英文'],
+    ['sambert', 'sambert-brian-v1', true, '美式英文 客服男声：待合成文本请用英文'],
+    ['sambert', 'sambert-xiaoyun-v1', false, '平台在册清单没有这个名字：Model not exist'],
+    ['filetrans', 'qwen-audio-3.1-asr-flash-filetrans', true, '默认'],
+    ['filetrans', 'qwen-audio-3.0-asr-flash-filetrans', true, '上一代'],
+    ['filetrans', 'fun-asr', true, '支持 diarizationEnabled = true；只能走这一面'],
+    ['filetrans', 'paraformer-v2', true, '老一代，同一套参数'],
+    ['filetrans', 'paraformer-8k-v2', true, '8kHz 电话录音'],
+    ['filetrans', 'qwen3-asr-flash-filetrans', false, '报文形态不同（不读 input.file_urls）'],
+    ['flash', 'qwen-audio-3.1-asr-flash', true, '默认'],
+    ['flash', 'qwen-audio-3.0-asr-flash', true, '上一代'],
+    ['flash', 'fun-asr-flash-2026-06-15', true, '带日期快照，确实存在且可用'],
+    ['flash', 'qwen3-asr-flash', false, '平台在册但报文形态不同，别硬调'],
+    ['chat', 'qwen-audio-3.1-realtime-plus', true, '默认。对话音色与合成线不通用'],
+    ['chat', 'qwen-audio-3.1-realtime-flash', true, '同 3.1 plus，轻量档'],
+    ['chat', 'qwen-audio-3.0-realtime-plus', true, '上一代'],
+    ['chat', 'qwen-audio-3.0-realtime-flash', true, '上一代轻量档'],
+    ['chat', 'qwen3.5-omni-plus-realtime', true, '不给音色即可；基名偶发不起本轮'],
+    ['chat', 'qwen3.5-omni-plus-realtime-2026-03-15', true, '3.5 plus 的快照'],
+    ['chat', 'qwen3.5-omni-flash-realtime', true, '轻量档'],
+    ['chat', 'qwen3.8-omni-flash-realtime', true, '必须显式音色；示例工程不给 voice 时自动补 Tina'],
+    ['chat', 'qwen3-omni-flash-realtime-2025-09-15', true, '老快照：VAD 不起本轮，需 turnDetectionMode = push_to_talk'],
+    ['live', 'qwen-audio-3.1-live', true, '默认。全双工方言：session.update 必带前台模型+delegation；按会话秒计费（最少 3 秒）'],
+    ['live', 'qwen-audio-4.0-live', false, 'URL 无此名：握手即被关，live 入口现仅 3.1'],
+    ['live', 'qwen-audio-3.0-live', false, '同上，服务端无此名'],
+    ['live', 'qwen-audio-live', false, '无裸名入口'],
+    ['translate', 'qwen3.5-livetranslate-flash-realtime', true, '默认。内部 ASR 可用 transcriptionModel 换'],
+    ['translate', 'qwen3.5-livetranslate-flash-realtime-2026-05-19', true, '3.5 的快照版'],
+    ['translate', 'qwen3.8-livetranslate-flash-realtime', true, '必须显式 voice（Serena/Ethan/Dylan/Ryan/longanqian）'],
+    ['translate', 'qwen3-livetranslate-flash-realtime', false, '2026-10-10 起下线：推流即被关'],
+];
+
+/** tts 面不给 --voice 时的配套音色（按型号写死，跨线服务端只报 [411]/[418]）。 */
+const TTS_VOICES = [
+    'qwen-audio-3.1-tts-flash' => 'longanfengyue_v3.1',
+    'qwen-audio-3.1-tts-plus' => 'longanlingxin_v3.1',
+    'qwen-audio-3.1-tts-next' => 'longanfengyue_v3.1',
+    'qwen-audio-3.0-tts-flash' => 'longanfengyue',
+    'qwen-audio-3.0-tts-plus' => 'longanlingxin',
+    'cosyvoice-v3-flash' => 'longanhuan_v3',
+    'cosyvoice-v3-plus' => 'longanyang',
+    'cosyvoice-v2' => 'longxiaochun_v2',
+];
+
+function opt(array $args): array
+{
+    $out = [];
+    for ($i = 0; $i < count($args); $i++) {
+        if (!str_starts_with($args[$i], '--')) continue;
+        $key = substr($args[$i], 2);
+        if ($i + 1 < count($args) && !str_starts_with($args[$i + 1], '--')) {
+            $out[$key] = $args[++$i];
+        } else {
+            $out[$key] = true;
+        }
+    }
+    return $out;
+}
+
+function need(array $o, string $key): string
+{
+    if (!isset($o[$key]) || $o[$key] === true) {
+        fwrite(STDERR, "用法有误：缺少必填参数 --{$key}\n");
+        exit(1);
+    }
+    return (string)$o[$key];
+}
+
+function maybe(array $o, string $key, string $default = ''): string
+{
+    $v = $o[$key] ?? $default;
+    return $v === true ? $default : (string)$v;
+}
+
+function defaultModel(string $face): string
+{
+    foreach (VERIFIED as [$f, $m, $ok]) {
+        if ($f === $face && $ok) return $m;
+    }
+    throw new RuntimeException("清单里没有 {$face} 的可用模型");
+}
+
+function ttsVoiceFor(string $model): string
+{
+    if (isset(TTS_VOICES[$model])) return TTS_VOICES[$model];
+    if (str_starts_with($model, 'cosyvoice-v3')) return 'longanhuan_v3';
+    if (str_starts_with($model, 'cosyvoice')) return 'longxiaochun_v2';
+    if (ModelRouting::isQwenAudioTtsModel($model)) {
+        return str_starts_with($model, 'qwen-audio-3.1') ? 'longanfengyue_v3.1' : 'longanfengyue';
+    }
+    return 'longxiaochun_v2';
+}
+
+function tri(array $o, string $key): ?bool
+{
+    if (!array_key_exists($key, $o)) return null;
+    $v = $o[$key];
+    if ($v === true) return true;
+    return in_array(strtolower((string)$v), ['1', 'true', 'on', 'yes'], true);
+}
+
+try {
+    $argv0 = $argv[1] ?? '';
+    $o = opt(array_slice($argv, 2));
+    switch ($argv0) {
+        case 'asr': {
+            $audio = need($o, 'audio');
+            $opts = new FunAsrTranscriberOptions();
+            $opts->apiKey = maybe($o, 'apikey') ?: null;
+            $opts->model = maybe($o, 'model', defaultModel('asr'));
+            $opts->format = maybe($o, 'format', 'pcm');
+            $opts->sampleRate = (int)maybe($o, 'sample-rate', '16000');
+            $v = (int)maybe($o, 'max-sentence-silence', '0');
+            $opts->maxSentenceSilence = $v > 0 ? $v : null;
+            $opts->intermediateResultEnabled = tri($o, 'intermediate');
+            if (($u = maybe($o, 'url')) !== '') $opts->url = $u;
+            $opts->stopTimeout = (float)maybe($o, 'stop-timeout', '30');
+            $asr = new FunAsrSpeechTranscriber($opts);
+            $asr->onSentenceBegin = fn($s) => print("[句首 #{$s->sentenceId}]\n");
+            $asr->onPartialResult = fn($s) => print("\r[中间 #{$s->sentenceId} {$s->beginTimeMs}ms] {$s->text}          ");
+            $asr->onSentenceEnd = fn($s) => print("\n[定稿 #{$s->sentenceId} {$s->beginTimeMs}-{$s->endTimeMs}ms] {$s->text}\n");
+            $asr->onCompleted = function ($dur) { echo "识别完成。usage.duration=" . ($dur ?? '?') . "s\n"; };
+            $asr->transcribePcmFile($audio, 20, realtime: maybe($o, 'fast') !== 'true');
+            break;
+        }
+        case 'tts': {
+            $text = need($o, 'text');
+            $output = maybe($o, 'output', 'tts_out.bin');
+            $model = maybe($o, 'model', defaultModel('tts'));
+            if (ModelRouting::isSambertModel($model)) {
+                fwrite(STDERR, "Sambert 不走 tts 的流式方言：文本必须在 run-task 里一次交完。\n");
+                fwrite(STDERR, "请改用：php bin/dashscope sambert --text \"…\" --output out.wav --model {$model}\n");
+                exit(1);
+            }
+            $opts = new CosyVoiceSynthesizerOptions();
+            $opts->apiKey = maybe($o, 'apikey') ?: null;
+            $opts->model = $model;
+            $opts->voice = maybe($o, 'voice', ttsVoiceFor($model));
+            $opts->format = maybe($o, 'format', 'pcm');
+            $opts->sampleRate = (int)maybe($o, 'sample-rate', '22050');
+            $opts->stopTimeout = (float)maybe($o, 'stop-timeout', '30');
+            $prompt = maybe($o, 'text-prompt') ?: (str_ends_with($model, '-tts-next') ? $text : null);
+            if ($prompt !== null && $prompt !== '') {
+                $opts->extraParametersJson = json_encode(['text_prompt' => $prompt], JSON_UNESCAPED_UNICODE);
+                $opts->stopTimeout = max($opts->stopTimeout, 180.0);
+            }
+            $segments = array_values(array_filter(array_map('trim', explode('|', $text)), fn($s) => $s !== ''));
+            $tts = new CosyVoiceSpeechSynthesizer($opts);
+            $tts->onSentence = fn($e) => print("[{$e->phase} #{$e->sentenceIndex}] {$e->originalText}" .
+                ($e->billedCharacters !== null ? "（计费 {$e->billedCharacters} 字符）" : '') . "\n");
+            $total = 0;
+            $fh = fopen($output, 'wb');
+            $tts->streamAudio($segments, function (string $chunk) use ($fh, &$total) {
+                fwrite($fh, $chunk);
+                $total += strlen($chunk);
+            });
+            fclose($fh);
+            echo "合成完毕：" . count($segments) . " 段文本 → {$output}（{$total} 字节），model={$model} voice={$opts->voice}。\n";
+            if ($tts->usageText() !== null) echo "计费：{$tts->usageText()}\n";
+            break;
+        }
+        case 'sambert': {
+            $text = array_key_exists('text-file', $o) && $o['text-file'] !== true
+                ? file_get_contents((string)$o['text-file'])
+                : need($o, 'text');
+            $output = maybe($o, 'output', 'sambert_out.wav');
+            $model = maybe($o, 'model', defaultModel('sambert'));
+            $opts = new SambertSynthesizerOptions();
+            $opts->apiKey = maybe($o, 'apikey') ?: null;
+            $opts->model = $model;
+            $opts->format = maybe($o, 'format', 'wav');
+            $opts->sampleRate = (int)maybe($o, 'sample-rate', '16000');
+            $v = (int)maybe($o, 'volume', '-1');
+            $opts->volume = $v >= 0 ? $v : null;
+            $r = (float)maybe($o, 'rate', '-1');
+            $opts->rate = $r > 0 ? $r : null;
+            $p = (float)maybe($o, 'pitch', '-1');
+            $opts->pitch = $p > 0 ? $p : null;
+            $opts->wordTimestampEnabled = tri($o, 'word-timestamp');
+            $opts->phonemeTimestampEnabled = tri($o, 'phoneme-timestamp');
+            $opts->stopTimeout = (float)maybe($o, 'stop-timeout', '120');
+            $tts = new SambertSpeechSynthesizer($opts);
+            $tts->onTimestamps = function ($e) {
+                $words = is_array($e->words) ? $e->words : [];
+                $phonemes = 0;
+                foreach ($words as $w) {
+                    $phonemes += count($w['phonemes'] ?? []);
+                }
+                echo "[时间戳 {$e->beginTimeMs}-{$e->endTimeMs}ms] " . count($words) . " 字/{$phonemes} 音素" .
+                    ($e->billedCharacters !== null ? "（计费 {$e->billedCharacters} 字符）" : '') . "\n";
+            };
+            $total = 0;
+            $fh = fopen($output, 'wb');
+            $tts->stream($text, function (string $chunk) use ($fh, &$total) {
+                fwrite($fh, $chunk);
+                $total += strlen($chunk);
+            });
+            fclose($fh);
+            if ($opts->format === 'wav' && $total >= 44) {
+                $head = file_get_contents($output, false, null, 0, 44);
+                $hz = unpack('V', substr($head, 24, 4))[1];
+                echo "WAV 文件头：{$hz} Hz / " . unpack('v', substr($head, 22, 2))[1] . " 声道\n";
+            }
+            echo '合成完毕：' . mb_strlen($text) . " 字文本 → {$output}（{$total} 字节），model={$model}。\n";
+            if ($tts->usageText() !== null) echo "计费：{$tts->usageText()}\n";
+            echo "提示：Sambert 的文本在 run-task 里一次性全量上行，一段文本一个任务；仅支持华北2（北京）地域。\n";
+            break;
+        }
+        case 'filetrans': {
+            $req = new FileTranscriptionRequest();
+            $req->model = maybe($o, 'model', defaultModel('filetrans'));
+            $req->fileUrls = [need($o, 'file-url')];
+            $req->diarizationEnabled = array_key_exists('diarization', $o) ? true : null;
+            $client = new FunAsrFileTranscriber(mkFileOptions($o));
+            $outputs = $client->transcribe($req, function ($r) {
+                echo "[{$r->taskStatus}] {$r->taskId}\n";
+            });
+            foreach ($outputs as $i => $out) {
+                echo "[音轨 {$i}] {$out->file->fileUrl}\n";
+                foreach ($out->file->transcripts as $t) {
+                    foreach ($t['sentences'] ?? [] as $s) {
+                        printf("[%d-%dms] %s\n", $s['begin_time'] ?? 0, $s['end_time'] ?? 0, $s['text'] ?? '');
+                    }
+                }
+            }
+            break;
+        }
+        case 'flash': {
+            $req = new FlashTranscriptionRequest();
+            $req->model = maybe($o, 'model', defaultModel('flash'));
+            $req->audio = need($o, 'audio');
+            $req->format = maybe($o, 'format', 'wav');
+            $sr = (int)maybe($o, 'sample-rate', '0');
+            $req->sampleRate = $sr > 0 ? $sr : null;
+            $client = new FunAsrFlashFileTranscriber(mkFlashOptions($o));
+            if (array_key_exists('stream', $o)) {
+                $client->transcribeStreaming($req, function ($r) {
+                    printf("[定稿] %s (fixed=%s)\n", $r->sentence->text, $r->sentence->sentenceEnd ? 'True' : 'False');
+                });
+            } else {
+                $r = $client->transcribe($req);
+                echo $r->text . "\n";
+                foreach ($r->sentence->words as $w) {
+                    printf("[%d-%dms] %s (fixed=%s)\n", $w->beginTimeMs, $w->endTimeMs ?? 0, $w->text,
+                        $w->fixed === null ? '?' : ($w->fixed ? 'True' : 'False'));
+                }
+            }
+            break;
+        }
+        case 'chat': {
+            $model = maybe($o, 'model', defaultModel('chat'));
+            $opts = new QwenRealtimeConversationOptions();
+            $opts->apiKey = maybe($o, 'apikey') ?: null;
+            $opts->model = $model;
+            $opts->voice = maybe($o, 'voice') ?: match ($model) {
+                // 服务端默认音色不可靠（实测 qwen-audio 线不给 voice 会被判 does not exist），按模型线自动补
+                'qwen3.8-omni-flash-realtime' => 'Tina',
+                default => ModelRouting::isQwenAudioRealtimeModel($model) ? 'longanfengyue_v3.1' : null,
+            };
+            if (array_key_exists('push-to-talk', $o)) $opts->turnDetectionMode = 'push_to_talk';
+            $opts->instructions = maybe($o, 'instructions') ?: null;
+            $audio = maybe($o, 'audio');
+            $output = maybe($o, 'output', 'response_24k.pcm');
+            $wait = (float)maybe($o, 'wait-response', '60');
+            $chat = new QwenRealtimeConversation($opts);
+            $chat->onSessionReady = fn($sid) => print("[会话就绪 sess={$sid}]\n");
+            $chat->onUserTranscriptCompleted = fn($t) => print("[我] {$t}\n");
+            $chat->onAssistantTextDelta = fn($d) => print($d);
+            $chat->onAssistantTextCompleted = fn($t) => print("\n[应答·文本完成] {$t}\n");
+            $fh = $audio !== '' ? fopen($output, 'wb') : null;
+            $total = 0;
+            $chat->onAssistantAudioChunk = function (string $pcm) use ($fh, &$total) {
+                if ($fh) fwrite($fh, $pcm);
+                $total += strlen($pcm);
+            };
+            $done = false;
+            $chat->onResponseCompleted = function ($s) use (&$done) {
+                $done = true;
+                echo "\n[本轮结束 status={$s->status}" . ($s->failureReason ? " reason={$s->failureReason}" : '') . "]\n";
+            };
+            $chat->onError = fn($e) => fwrite(STDERR, "[error] {$e->serverErrorMessage}\n");
+            $chat->connect();
+            if ($audio !== '' && is_file($audio)) {
+                $frameBytes = 640; // 16k 单声道 16bit：20ms
+                $rh = fopen($audio, 'rb');
+                while (!feof($rh)) {
+                    $frame = fread($rh, $frameBytes);
+                    if ($frame === '' || $frame === false) break;
+                    $chat->appendAudio($frame);
+                    $chat->pump(0.02); // 推流节奏兼收事件
+                }
+                fclose($rh);
+                // 补 ~1.6 秒静音让服务端 VAD 判尾（实测不补、或补量低于 silence_duration_ms，整轮悬着）
+                $silence = str_repeat("\0", 6400); // 200ms/块
+                for ($i = 0; $i < 8; $i++) {
+                    $chat->appendAudio($silence);
+                    $chat->pump(0.2);
+                }
+                if (!$done) {
+                    $chat->pumpUntil(fn() => $done, $wait);
+                }
+            } else {
+                $chat->pumpUntil(fn() => $done, $wait);
+            }
+            if ($fh) {
+                fclose($fh);
+                if ($total > 0) echo "应答音频已写入 {$output}（{$total} 字节）\n";
+            }
+            $chat->finish();
+            break;
+        }
+        case 'live': {
+            $model = maybe($o, 'model', defaultModel('live'));
+            $front = maybe($o, 'front', 'qwen-audio-4.0-realtime-preview');
+            $opts = new QwenLiveConversationOptions();
+            $opts->apiKey = maybe($o, 'apikey') ?: null;
+            $opts->model = $model;
+            $opts->frontModel = $front;
+            // 音色必须与前台模型同线（跨线服务端报 Unsupported voice）
+            $opts->voice = maybe($o, 'voice') ?: (str_starts_with($front, 'qwen-audio-4.0') ? 'yunshu' : 'longanfengyue_v3.1');
+            // 3.1 前台只支持 server_vad；4.0 前台配 duplex
+            $opts->turnDetectionMode = str_starts_with($front, 'qwen-audio-4.0') ? 'duplex' : 'server_vad';
+            $opts->delegation = maybe($o, 'delegation', 'client');
+            $rm = maybe($o, 'responses-model');
+            $opts->responsesModel = $rm !== '' ? $rm : null;
+            $ins = maybe($o, 'instructions');
+            $opts->instructions = $ins !== '' ? $ins : null;
+            $opts->stopTimeout = (float)maybe($o, 'stop-timeout', '15');
+            $live = new QwenLiveConversation($opts);
+            $live->onSessionReady = fn($sid) => print("[会话就绪 sess={$sid}]\n");
+            $live->onUserTranscriptDelta = fn($t, $s, $e) => print("\r[我] {$t}          ");
+            $answer = '';
+            $live->onAssistantTextDelta = function ($t, $s, $e) use (&$answer) {
+                $answer .= $t;
+                print "\r[答] {$answer}          ";
+            };
+            $live->onDelegationCreated = fn($s, $root) => print("\n[任务派发 {$s->delegationId}] {$s->summary}\n");
+            $live->onBackendEvent = function ($t, $root) {
+                if (str_contains($t, 'completed')) {
+                    $u = $root['event']['response']['usage'] ?? null;
+                    echo "\n[后台事件 {$t}] usage=" . json_encode($u, JSON_UNESCAPED_UNICODE) . "\n";
+                }
+            };
+            $live->onFunctionCall = fn($cid, $name, $args) => print("\n[前台函数 {$name} call={$cid}] {$args}\n");
+            $live->onError = fn($e) => fwrite(STDERR, "\n[error] {$e->serverErrorMessage}\n");
+            $output = maybe($o, 'output', 'live_response_24k.pcm');
+            $wait = (float)maybe($o, 'wait-response', '40');
+            $total = 0;
+            $audio = maybe($o, 'audio');
+            $text = maybe($o, 'text');
+            if (is_file($output)) unlink($output);
+            $live->connect();
+            $fh = fopen($output, 'wb');
+            $live->onAssistantAudioChunk = function (string $pcm, $s, $e) use ($fh, &$total) {
+                fwrite($fh, $pcm);
+                $total += strlen($pcm);
+            };
+            if ($audio !== '' && is_file($audio)) {
+                // 16k 单声道 16bit：40ms = 1280 字节；duplex 会话须持续喂帧维持时间线
+                $rh = fopen($audio, 'rb');
+                while (!feof($rh)) {
+                    $frame = fread($rh, 1280);
+                    if ($frame === '' || $frame === false) break;
+                    $live->appendAudio($frame);
+                    $live->pump(0.04); // 推流节奏兼收事件
+                }
+                fclose($rh);
+                // 尾部补 ~1 秒静音帮助判尾
+                for ($i = 0; $i < 25; $i++) {
+                    $live->appendAudio(str_repeat("\0", 1280));
+                    $live->pump(0.04);
+                }
+            } elseif ($text !== '') {
+                $live->sendUserText($text);
+                echo "[提示] 已验证文本项不触发前台语音回复，要听回答请 --audio 上行问句。\n";
+            }
+            // duplex 回复是流式的：等字幕连续 3s 不再增长（说完了）再 close，早关会掐断本轮
+            $t0 = microtime(true);
+            $prev = '';
+            $lastGrowth = $t0;
+            while (microtime(true) - $t0 < $wait) {
+                $live->pump(0.1);
+                if ($answer !== $prev) {
+                    $prev = $answer;
+                    $lastGrowth = microtime(true);
+                } elseif (mb_strlen($answer) >= 4 && microtime(true) - $lastGrowth > 3.0) {
+                    break;
+                }
+                if ($answer === '' && microtime(true) - $t0 > 25) break;
+            }
+            fclose($fh);
+            $live->onAssistantAudioChunk = null; // 文件已关：收尾阶段迟到的音频分片不再落盘
+            $live->finish();
+            $u = $live->usage;
+            echo "\n会话结束：计费 " . ($u?->seconds ?? '?') . "s（按秒，最少 3s），"
+                . "应答音频 {$total} 字节 → {$output}。\n";
+            break;
+        }
+        case 'translate': {
+            $audio = need($o, 'audio');
+            $model = maybe($o, 'model', defaultModel('translate'));
+            $opts = new QwenLiveTranslateOptions();
+            $opts->apiKey = maybe($o, 'apikey') ?: null;
+            $opts->model = $model;
+            $opts->sourceLanguage = maybe($o, 'source', 'zh') ?: null;
+            $opts->targetLanguage = maybe($o, 'target', 'en');
+            $opts->voice = maybe($o, 'voice') ?: ($model === 'qwen3.8-livetranslate-flash-realtime' ? 'Serena' : null);
+            if (($am = maybe($o, 'asr-model')) !== '') $opts->transcriptionModel = $am;
+            $tr = new QwenLiveTranslator($opts);
+            $tr->onSourceTranscriptUpdated = fn($t) => print("\r[原文] {$t}          ");
+            $tr->onSourceTranscriptCompleted = fn($t) => print("\n[原文·定稿] {$t}\n");
+            $tr->onTranslationTextDelta = fn($d) => print($d);
+            $tr->onTranslationCompleted = fn($t) => print("\n[译文·定稿] {$t}\n");
+            $output = maybe($o, 'output', 'tr_24k.pcm');
+            $fh = fopen($output, 'wb');
+            $total = 0;
+            $tr->onTranslatedAudioChunk = function (string $pcm) use ($fh, &$total) {
+                fwrite($fh, $pcm);
+                $total += strlen($pcm);
+            };
+            $tr->onError = fn($e) => fwrite(STDERR, "[error] {$e->serverErrorMessage}\n");
+            $tr->connect();
+            $rh = fopen($audio, 'rb');
+            while (!feof($rh)) {
+                $frame = fread($rh, 640);
+                if ($frame === '' || $frame === false) break;
+                $tr->appendAudio($frame);
+                $tr->pump(0.02);
+            }
+            fclose($rh);
+            $tr->finish(); // 翻译面靠 finish 冲尾，不补静音也有译文
+            fclose($fh);
+            echo "译文语音已写入 {$output}（{$total} 字节）\n";
+            break;
+        }
+        case 'models': {
+            $face = maybe($o, 'face');
+            if (array_key_exists('names-only', $o)) {
+                foreach (VERIFIED as [$f, $m, $ok]) {
+                    if ($ok && ($face === '' || $f === $face)) echo "{$m}\n";
+                }
+                break;
+            }
+            echo "百炼语音模型清单（本 demo 逐条真机验证；★ = 该命令 --model 默认值）\n\n";
+            $current = null;
+            foreach (VERIFIED as [$f, $m, $ok, $note]) {
+                if ($face !== '' && $f !== $face) continue;
+                if ($f !== $current) {
+                    $current = $f;
+                    echo "  {$f}  （dashscope {$f}）\n";
+                }
+                $mark = $ok ? (maybe($o, 'x') === '' && $m === defaultModel($f) ? '★' : ' ') : '✗';
+                printf("    %s %-42s %s\n", $mark, $m, $note);
+            }
+            echo "\n  只看某一面：dashscope models --face asr\n";
+            break;
+        }
+        case '--help':
+        case '-h':
+        case 'help':
+        case '':
+            usage($argv0 === '' ? null : 'all');
+            exit($argv0 === '' ? 1 : 0);
+        default:
+            fwrite(STDERR, "未知命令: {$argv0}\n");
+            usage();
+            exit(1);
+    }
+    exit(0);
+} catch (DashScopeException $e) {
+    fwrite(STDERR, (string)$e . "\n");
+    exit(1);
+} catch (Throwable $e) {
+    fwrite(STDERR, "错误：" . $e->getMessage() . "\n");
+    exit(1);
+}
+
+function mkFileOptions(array $o): FileTranscriberOptions
+{
+    $opts = new FileTranscriberOptions();
+    $opts->apiKey = maybe($o, 'apikey') ?: null;
+    if (($u = maybe($o, 'url')) !== '') $opts->url = $u;
+    $opts->pollInterval = (float)maybe($o, 'poll-ms', '500') / 1000;
+    $opts->completionTimeout = (float)maybe($o, 'timeout', '600');
+    return $opts;
+}
+
+function mkFlashOptions(array $o): FlashFileTranscriberOptions
+{
+    $opts = new FlashFileTranscriberOptions();
+    $opts->apiKey = maybe($o, 'apikey') ?: null;
+    if (($u = maybe($o, 'url')) !== '') $opts->url = $u;
+    $opts->httpTimeout = (float)maybe($o, 'http-timeout', '120');
+    return $opts;
+}
+
+function usage(?string $only = null): void
+{
+    $helps = [
+        'asr' => "asr         实时语音识别(WebSocket)\n"
+            . "            --audio <文件> [--model …] [--sample-rate 16000] [--format pcm]\n"
+            . "            [--max-sentence-silence 800] [--intermediate 1|0] [--fast] [--url wss://…]",
+        'tts' => "tts         流式语音合成(WebSocket)\n"
+            . "            --text \"句1|句2\" --output <文件> [--model …] [--voice …]\n"
+            . "            [--sample-rate 22050] [--format pcm|wav|mp3|opus] [--text-prompt …]\n"
+            . "            注：Sambert(sambert-*-v1) 请用 sambert 命令（单发协议）。",
+        'sambert' => "sambert     Sambert 语音合成(WebSocket，文本一次性上行的单发协议)\n"
+            . "            --text \"…\" | --text-file <文件> [--output sambert_out.wav]\n"
+            . "            [--model …] [--sample-rate 16000] [--format wav|pcm|mp3]\n"
+            . "            [--volume 50] [--rate 1.0] [--pitch 1.0]\n"
+            . "            [--word-timestamp 1] [--phoneme-timestamp 1] [--stop-timeout 120]\n"
+            . "            注：发音人就是模型名（无 voice 参数）；仅支持华北2(北京)地域。",
+        'filetrans' => "filetrans   录音文件转写(异步两段式，需公网音频 URL)\n"
+            . "            --file-url <URL> [--model …] [--diarization] [--timeout 600]",
+        'flash' => "flash       录音文件转写(Flash 单次同步)\n"
+            . "            --audio <URL|data:|本地文件> [--model …] [--stream]\n"
+            . "            本地裸 pcm/wav 必须带 --sample-rate",
+        'chat' => "chat        实时语音对话(Qwen Realtime 事件协议)\n"
+            . "            [--audio <文件>] [--output response_24k.pcm] [--model …] [--voice …]\n"
+            . "            [--instructions …] [--push-to-talk] [--wait-response 60]",
+        'live' => "live        全双工语音会话(Qwen-Audio-Live 事件方言)\n"
+            . "            --audio 16k.pcm [--model qwen-audio-3.1-live] [--front qwen-audio-4.0-realtime-preview]\n"
+            . "            [--voice yunshu] [--delegation client|responses] [--responses-model qwen4-max]\n"
+            . "            [--instructions …] [--output 24k.pcm] [--wait-response 40] [--stop-timeout 15]\n"
+            . "            注：session.input_audio.append 上行、session.close 收尾、按会话秒计费；3.1 前端自动 server_vad。",
+        'translate' => "translate   实时翻译(Qwen Realtime 事件协议)\n"
+            . "            --audio <文件> [--model …] [--source zh] [--target en] [--voice …]\n"
+            . "            [--asr-model …] [--output tr_24k.pcm]",
+        'models' => "models      打印真机验证模型清单 [--face asr|tts|sambert|filetrans|flash|chat|live|translate] [--names-only]",
+    ];
+    echo "百炼(DashScope) C# SDK 的 PHP 对等版 " . Info::VERSION . "\n\n";
+    echo "用法: php bin/dashscope <command> [选项]   （API Key: --apikey sk-xxx 或环境变量 DASHSCOPE_API_KEY）\n\n命令:\n\n";
+    foreach ($helps as $name => $text) {
+        if ($only !== null && $only !== $name && $only !== 'all') continue;
+        echo $text . "\n\n";
+    }
+}
